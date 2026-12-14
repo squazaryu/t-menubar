@@ -7,18 +7,30 @@ struct IconManagementView: View {
     let openProfiles: () -> Void
 
     @State private var search = ""
+    @State private var showDetails = false
+    @StateObject private var mirror = MenuBarMirrorSession()
     @FocusState private var searchFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    MenuBarMirrorView(mirror: mirror)
                     if let blocker = model.blockers.first {
                         accessPanel(blocker)
                     } else {
                         groupOverview
-                        searchAndFilter
-                        iconLists
+                        if let profile = model.activeProfile {
+                            GroupLayoutPreview(model: model, profile: profile, mirror: mirror)
+                                .id(profile.id)
+                        }
+                        DisclosureGroup("Поиск и состояние значков", isExpanded: $showDetails) {
+                            VStack(spacing: 10) {
+                                searchAndFilter
+                                iconLists
+                            }
+                            .padding(.top, 8)
+                        }
                     }
                 }
                 .padding(.horizontal, 24)
@@ -34,25 +46,29 @@ struct IconManagementView: View {
         }
         .onChange(of: model.searchRequest, initial: true) {
             if model.searchRequest != nil {
+                showDetails = true
                 search = ""
                 searchFocused = true
             }
+        }
+        .task { await mirror.monitorPresence() }
+        .onChange(of: mirror.presence?.visibleIDs) {
+            if let ids = mirror.presence?.visibleIDs,
+               !Set(ids).isSubset(of: Set(model.owners.map(\.id))) {
+                Task { await model.refresh() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            mirror.refreshPresence()
         }
         .accessibilityIdentifier("menu-bar-settings")
     }
 
     private var groupOverview: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 13) {
-                groupIdentity
-                Spacer(minLength: 6)
-                profileMenu
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                groupIdentity
-                profileMenu
-                    .padding(.leading, 47)
-            }
+        HStack(spacing: 8) {
+            groupIdentity
+            Spacer(minLength: 2)
+            profileMenu
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -68,14 +84,15 @@ struct IconManagementView: View {
             Image(systemName: stateSymbol)
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(InterfaceStyle.accent)
-                .frame(width: 36, height: 36)
+                .frame(width: 32, height: 32)
                 .background(InterfaceStyle.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(stateTitle)
                     .font(.callout.weight(.semibold))
-                    .fixedSize(horizontal: true, vertical: false)
-                Text("В группе · \(model.selection.count)")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                Text("Скрытые · \(model.activeProfile?.hiddenGroupIDs.count ?? 0)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -85,7 +102,7 @@ struct IconManagementView: View {
     private var stateTitle: String {
         switch model.state {
         case .shown: "Группа раскрыта"
-        case .hidden: "Группа свёрнута"
+        case .hidden: "Группа скрыта"
         case .hiding: "Сворачиваю группу…"
         case .releaseFailed: "Нужно вернуть значки"
         }
@@ -124,7 +141,7 @@ struct IconManagementView: View {
                 } icon: {
                     Image(systemName: "square.stack")
                 }
-                .frame(maxWidth: 130, alignment: .leading)
+                .frame(maxWidth: 98, alignment: .leading)
             }
             .menuStyle(.borderedButton)
             .accessibilityLabel("Активный профиль \(profile.name)")
@@ -177,7 +194,9 @@ struct IconManagementView: View {
     }
 
     private var iconLists: some View {
-        let inventory = IconInventory(owners: model.owners, selection: model.selection, state: model.state)
+        let inventory = IconInventory(owners: model.owners, selection: model.selection, state: model.state,
+                                      groupOrder: model.activeProfile?.orderedBundleIDs ?? [],
+                                      alwaysHidden: model.activeProfile?.alwaysHiddenIDs ?? [])
         let sections = IconInventory.Section.allCases.compactMap { section -> (IconInventory.Section, [IconInventory.Row])? in
             let rows = inventory.entries(in: section, filter: model.filter, search: search)
             return rows.isEmpty ? nil : (section, rows)
@@ -240,7 +259,7 @@ struct IconManagementView: View {
                 }
             }
             Spacer(minLength: 4)
-            if let owner = row.owner, model.state == .hidden, owner.isManaged {
+            if let owner = row.owner, model.state == .hidden, owner.isManaged, !row.alwaysHidden {
                 Button {
                     Task { await model.setRevealed(owner) }
                 } label: {
@@ -350,7 +369,12 @@ struct IconManagementView: View {
                 }
                 Spacer(minLength: 0)
                 if model.state == .shown {
-                    Button("Скрыть группу", systemImage: "eye.slash") { Task { await model.hideGroup() } }
+                    if model.hasAlwaysHidden && !model.isAlwaysHiddenPaused {
+                        Button("Показать всё", systemImage: "eye") { model.showAll() }
+                            .help("Временно показать и постоянно скрытые значки")
+                    }
+                    Button(model.isAlwaysHiddenPaused ? "Возобновить скрытие" : "Скрыть группу",
+                           systemImage: "eye.slash") { Task { await model.hideGroup() } }
                         .primaryMenuBarAction().disabled(!model.canHide)
                 } else {
                     Button("Показать всё", systemImage: "eye") { model.showAll() }

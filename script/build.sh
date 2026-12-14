@@ -41,9 +41,9 @@ cat > "$contents/Info.plist" <<'PLIST'
     <key>CFBundleIconFile</key>
     <string>AppIcon.icns</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.4.0</string>
+    <string>0.7.3</string>
     <key>CFBundleVersion</key>
-    <string>21</string>
+    <string>28</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>
@@ -65,6 +65,17 @@ cat > "$contents/Info.plist" <<'PLIST'
     </array>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>T‑MenuBar снимает только верхнюю строку меню для предпросмотра значков. Кадры не сохраняются.</string>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>local.tumowuh.tmenubar.group-order-row</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST

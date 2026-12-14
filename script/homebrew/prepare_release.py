@@ -35,7 +35,7 @@ def read_bundle(arguments, parser):
     if not re.fullmatch(rf"{number}\.{number}\.{number}", version) or not re.fullmatch(r"[1-9][0-9]*", build):
         parser.error("Expected a numeric version and a positive build number")
     if plist.get("LSMinimumSystemVersion") != "14.0":
-        parser.error("Update the cask's macOS minimum to match this bundle before packaging")
+        parser.error("Unexpected app bundle deployment target")
     resource = app / "Contents/Resources/UpdateWithHomebrew.command"
     if not resource.is_file():
         parser.error("Build the app with the Homebrew installer resource before packaging")

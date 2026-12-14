@@ -224,7 +224,7 @@ struct QuickAccessView: View {
 
     private var rows: [MenuBarOwner] {
         let group = model.state == .hidden ? model.quickAccessApps
-            : model.owners.filter { model.selection[$0.id] != nil }
+            : model.orderedGroupOwners
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !search.isEmpty else { return group }
         return group.filter { $0.name.localizedStandardContains(search) || $0.id.localizedStandardContains(search) }

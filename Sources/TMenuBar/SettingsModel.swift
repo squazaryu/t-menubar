@@ -73,13 +73,57 @@ final class SettingsModel: ObservableObject {
 
     var offersMenuBarFolderAccess: Bool { backend.offersMenuBarFolderAccess }
 
-    var canHide: Bool { state == .shown && blockers.isEmpty && !selection.isEmpty }
+    var canHide: Bool {
+        state == .shown && blockers.isEmpty && (!coordinator.hiddenGroupIDs.isEmpty || coordinator.canResumeAlwaysHidden)
+    }
     var canEditSelection: Bool { state == .shown || state == .hidden }
     var activeProfile: GroupProfile? { profiles.profile(for: activeProfileID) }
+    var isAlwaysHiddenPaused: Bool { coordinator.canResumeAlwaysHidden }
+    var hasAlwaysHidden: Bool { !coordinator.alwaysHiddenIDs.isEmpty }
 
     var quickAccessApps: [MenuBarOwner] {
         guard state == .hidden else { return [] }
-        return owners.filter { $0.isManaged && selection[$0.id] != nil }
+        return orderedGroupOwners.filter(\.isManaged)
+    }
+
+    var orderedGroupOwners: [MenuBarOwner] {
+        let ids = activeProfile?.orderedIDs(in: .hidden) ?? []
+        let byID = Dictionary(owners.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return ids.compactMap { byID[$0] }
+    }
+
+    @discardableResult
+    func placeGroupApp(
+        id: String, in lane: GroupProfile.Lane, relativeTo destination: String?,
+        placement: GroupProfile.Placement, profileID: UUID, visibleIDs: [String]
+    ) -> Bool {
+        guard canEditSelection,
+              let name = selection[id] ?? owners.first(where: { $0.id == id && $0.isAllowed })?.name else { return false }
+        let previousLane = activeProfile?.lane(for: id)
+        do {
+            guard try coordinator.placeSelection(id: id, name: name, in: lane, relativeTo: destination,
+                                                 placement: placement, profileID: profileID, visibleIDs: visibleIDs)
+            else { return false }
+            if previousLane != lane {
+                timers.cancel(.application(id))
+                if state == .hidden && !coordinator.isHidden {
+                    timers.cancel(.group)
+                    state = .shown
+                }
+                Task { await refresh() }
+            }
+            selection = coordinator.selection
+            profiles = coordinator.groups
+            message = nil
+            return true
+        } catch {
+            if error is VisibilityReleaseFailure {
+                timers.cancelAll()
+                state = .releaseFailed
+            }
+            message = error.localizedDescription
+            return false
+        }
     }
 
     func focusSearch() {
@@ -99,6 +143,7 @@ final class SettingsModel: ObservableObject {
             timers.cancel(.group)
             cancelPendingHoverReveal()
             if !included { timers.cancel(.application(id)) }
+            if state == .hidden && !coordinator.isHidden { state = .shown }
             selection = coordinator.selection
             profiles = coordinator.groups
             message = nil
@@ -204,6 +249,16 @@ final class SettingsModel: ObservableObject {
         }
     }
 
+    func applyAlwaysHiddenOnLaunch() {
+        guard state == .shown, blockers.isEmpty else { return }
+        do {
+            try coordinator.applyAlwaysHidden()
+        } catch {
+            if error is VisibilityReleaseFailure { state = .releaseFailed }
+            message = error.localizedDescription
+        }
+    }
+
     func refresh() async {
         if scanning {
             refreshQueued = true
@@ -217,7 +272,23 @@ final class SettingsModel: ObservableObject {
             refreshQueued = false
             let startingState = state
             let startingProfile = activeProfileID
-            let current = await backend.inventory()
+            var current = await backend.inventory()
+            if state == startingState, activeProfileID == startingProfile,
+               !coordinator.canResumeAlwaysHidden, state != .releaseFailed {
+                let newlyAvailable = current.filter { $0.isAllowed && coordinator.alwaysHiddenIDs.contains($0.id) }
+                if !newlyAvailable.isEmpty {
+                    do {
+                        for owner in newlyAvailable { try coordinator.applyAlwaysHidden(to: owner.id) }
+                        current = await backend.inventory()
+                    } catch {
+                        if error is VisibilityReleaseFailure {
+                            timers.cancelAll()
+                            state = .releaseFailed
+                        }
+                        message = error.localizedDescription
+                    }
+                }
+            }
             if state == startingState, activeProfileID == startingProfile {
                 owners = current
             }
@@ -244,7 +315,7 @@ final class SettingsModel: ObservableObject {
         message = nil
         do {
             try await coordinator.hideGroup()
-            state = .hidden
+            state = coordinator.isHidden ? .hidden : .shown
             if let pendingDisplaySetup { observeDisplaySetup(pendingDisplaySetup) }
             await refresh()
             return true
@@ -291,9 +362,9 @@ final class SettingsModel: ObservableObject {
 
     @discardableResult
     func revealGroup() -> Bool {
-        let canSchedule = state == .hidden && !selection.isEmpty
+        let canSchedule = state == .hidden && !coordinator.hiddenGroupIDs.isEmpty
         let profile = activeProfileID
-        guard showAll() else { return false }
+        guard revealAll(includeAlwaysHidden: false) else { return false }
         if canSchedule, activeProfileID == profile { scheduleGroupAutoHide() }
         return true
     }
@@ -321,9 +392,17 @@ final class SettingsModel: ObservableObject {
 
     @discardableResult
     func showAll() -> Bool {
+        revealAll(includeAlwaysHidden: true)
+    }
+
+    private func revealAll(includeAlwaysHidden: Bool) -> Bool {
         timers.cancelAll()
         do {
-            try coordinator.showAll()
+            if includeAlwaysHidden {
+                try coordinator.showAll()
+            } else {
+                try coordinator.revealGroup()
+            }
             state = .shown
             message = nil
             updateBlockers()

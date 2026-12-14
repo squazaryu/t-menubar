@@ -19,7 +19,7 @@ python3 script/homebrew/prepare_release.py \
   --output work/homebrew-release
 ```
 
-Скрипт читает версию, номер сборки и архитектуру готового приложения, проверяет минимальную ОС сборки, подпись и целостность DMG. В результате находятся `T-MenuBar-<версия>-build.<сборка>.dmg`, `SHA256SUMS`, `Casks/t-menubar.rb` и `updates/t-menubar.json`. Cask ограничивает архитектуру, если сборка включает только Apple Silicon или только Intel. Управление видимостью значков доступно с macOS 27. Homebrew читает составной номер через `version.csv`. [Homebrew Cask Cookbook](https://docs.brew.sh/Cask-Cookbook).
+Скрипт читает версию, номер сборки и архитектуру готового приложения, проверяет минимальную ОС сборки, подпись и целостность DMG. В результате находятся `T-MenuBar-<версия>-build.<сборка>.dmg`, `SHA256SUMS`, `Casks/t-menubar.rb` и `updates/t-menubar.json`. Cask ограничивает macOS 27 и архитектуру, если сборка включает только Apple Silicon или только Intel. Homebrew читает составной номер через `version.csv`. [Homebrew Cask Cookbook](https://docs.brew.sh/Cask-Cookbook).
 
 Публичный выпуск требует согласованного места размещения DMG и публикации cask в `squazaryu/homebrew-tap`. Сначала опубликуйте DMG и `SHA256SUMS` под тегом `v<версия>-build.<сборка>`, проверьте скачиваемые байты по SHA‑256, затем отправьте cask и манифест одним коммитом в tap. Тег и имя DMG уникальны для каждой сборки. Проверьте публичный манифест и выполните `brew info --cask squazaryu/tap/t-menubar` после `brew update`. [Homebrew Taps](https://docs.brew.sh/Taps), [справочник `brew`](https://docs.brew.sh/Manpage).
 

@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.setActivationPolicy(.accessory)
         model.recoverOnLaunch()
         model.observeDisplaySetup(ConnectedDisplaySetup.current())
+        model.applyAlwaysHiddenOnLaunch()
         model.shouldDeferAutoHide = { [weak self] in self?.isUsingMenuBar ?? false }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
@@ -380,7 +381,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func refreshAfterApplicationChange() {
-        guard settingsWindow?.isVisible == true || quickAccessPanel?.isVisible == true else { return }
+        guard settingsWindow?.isVisible == true || quickAccessPanel?.isVisible == true
+                || model.activeProfile?.alwaysHiddenIDs.isEmpty == false else { return }
         workspaceRefresh?.cancel()
         workspaceRefresh = Task {
             do { try await Task.sleep(for: .milliseconds(850)) }

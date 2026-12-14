@@ -43,13 +43,29 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertEqual(model.selection, store.apps)
         await model.setRevealed(revealedStudio)
         XCTAssertEqual(model.quickAccessApps.first(where: { $0.id == studio.id })?.isAllowed, false)
+        XCTAssertTrue(model.placeGroupApp(id: "test.tgpro", in: .hidden, relativeTo: studio.id,
+                                          placement: .before, profileID: model.activeProfileID, visibleIDs: []))
+        XCTAssertEqual(model.quickAccessApps.map(\.id), ["test.tgpro", "test.studio", "test.finetune"])
+        XCTAssertEqual(model.state, .hidden)
+        XCTAssertEqual(model.selection, store.apps)
 
         if let output = ProcessInfo.processInfo.environment["TMENUBAR_LAYOUT_REVIEW"] {
             try makePreview(QuickAccessView(model: model, close: {}, openSettings: {}),
                             size: NSSize(width: 408, height: 342), appearance: .darkAqua,
                             file: "quick-access.png", directory: output)
-            let version = AppVersion(info: ["CFBundleShortVersionString": "0.4.0", "CFBundleVersion": "21"])
+            let version = AppVersion(info: ["CFBundleShortVersionString": "0.7.3", "CFBundleVersion": "28"])
             let appIcon = ProcessInfo.processInfo.environment["TMENUBAR_APP_ICON"].flatMap { NSImage(contentsOfFile: $0) }
+            let permission = MenuBarIconPermissionSetup(
+                readStatus: { MenuBarIconPermissionStatus(accessibility: false, screenRecording: false) },
+                request: { _ in }
+            )
+            permission.offer()
+            try makePreview(
+                MenuBarIconPermissionView(setup: permission, onReady: {})
+                    .background(Color(nsColor: .windowBackgroundColor)),
+                size: NSSize(width: 420, height: 312), appearance: .aqua,
+                file: "native-icon-permissions.png", directory: output
+            )
             func settings(_ section: SettingsView.Section) -> SettingsView {
                 SettingsView(model: model, section: section, version: version, appIcon: appIcon)
             }
@@ -60,6 +76,28 @@ final class SettingsWindowTests: XCTestCase {
                             file: "applications-light.png", directory: output)
             try makePreview(settings(.apps), size: NSSize(width: 346, height: 430), appearance: .aqua,
                             file: "applications-compact.png", directory: output)
+            XCTAssertTrue(model.placeGroupApp(id: "test.studio", in: .alwaysHidden, relativeTo: nil,
+                                              placement: .after, profileID: model.activeProfileID, visibleIDs: []))
+            try makePreview(settings(.apps), appearance: .darkAqua,
+                            file: "applications-three-lanes.png", directory: output)
+            let region = try XCTUnwrap(MenuBarCaptureRegion(displayID: 1,
+                screen: CGRect(x: 0, y: 0, width: 640, height: 480),
+                visible: CGRect(x: 0, y: 0, width: 640, height: 456),
+                menuBarThickness: 24, safeTop: 0, scale: 1))
+            let layoutMirror = MenuBarMirrorSession(canCapture: { false }, requestPermission: { false },
+                capture: { _ in throw CancellationError() }, target: { .display(region, name: "Display") },
+                canLocate: { true }, boundsForDisplay: { _ in CGRect(x: 0, y: 0, width: 640, height: 480) },
+                readPresence: { _ in
+                    ["test.cotypist", "test.tgpro", "test.studio"].enumerated().map { index, id in
+                        NativeStatusItem(bundleID: id, bounds: CGRect(x: 400 + index * 30, y: 1, width: 24, height: 22))
+                    }
+                })
+            layoutMirror.refreshPresence()
+            let layout = GroupLayoutPreview(model: model, profile: try XCTUnwrap(model.activeProfile),
+                                            mirror: layoutMirror)
+            try makePreview(layout.padding(16).background(Color(nsColor: .windowBackgroundColor)),
+                            size: NSSize(width: 530, height: 380), appearance: .darkAqua,
+                            file: "layout-confirmed.png", directory: output)
             try makePreview(settings(.behavior), appearance: .aqua,
                             file: "behavior-settings.png", directory: output)
             try makePreview(settings(.updates), appearance: .aqua,
@@ -85,6 +123,46 @@ final class SettingsWindowTests: XCTestCase {
                             size: NSSize(width: 396, height: 520), appearance: .darkAqua,
                             file: "behavior-compact-dark.png", directory: output)
         }
+    }
+
+    @MainActor
+    func testLayoutDropChoosesSideAndMovesAcrossLanes() async throws {
+        _ = NSApplication.shared
+        let suite = "TMenuBarLayoutTests.Lanes.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let backend = LayoutBackend()
+        backend.blockers = []
+        backend.owners = [
+            MenuBarOwner(id: "test.alpha", name: "Alpha", isAllowed: true),
+            MenuBarOwner(id: "test.beta", name: "Beta", isAllowed: true),
+            MenuBarOwner(id: "test.c", name: "Gamma", isAllowed: true)
+        ]
+        let store = HiddenGroupStore(defaults: defaults)
+        let model = SettingsModel(backend: backend, coordinator: VisibilityCoordinator(backend: backend, store: store),
+                                  interactionStore: InteractionSettingsStore(defaults: defaults),
+                                  appearanceStore: AppearanceSettingsStore(defaults: defaults))
+        await model.refresh()
+        let id = model.activeProfileID
+        let visible = backend.owners.map(\.id)
+        XCTAssertEqual(GroupLayoutDrag.placement(at: 16, width: 35), .before)
+        XCTAssertEqual(GroupLayoutDrag.placement(at: 19, width: 35), .after)
+        XCTAssertTrue(model.placeGroupApp(id: "test.alpha", in: .hidden, relativeTo: nil, placement: .after,
+                                          profileID: id, visibleIDs: visible))
+        XCTAssertEqual(model.activeProfile?.orderedIDs(in: .hidden), ["test.alpha"])
+        XCTAssertTrue(model.placeGroupApp(id: "test.beta", in: .alwaysHidden, relativeTo: nil, placement: .after,
+                                          profileID: id, visibleIDs: visible))
+        XCTAssertFalse(try XCTUnwrap(backend.owners.first { $0.id == "test.beta" }).isAllowed)
+        XCTAssertEqual(model.activeProfile?.orderedIDs(in: .alwaysHidden), ["test.beta"])
+        XCTAssertFalse(model.placeGroupApp(id: "test.c", in: .hidden, relativeTo: nil, placement: .after,
+                                           profileID: UUID(), visibleIDs: visible))
+        XCTAssertTrue(model.placeGroupApp(id: "test.c", in: .hidden, relativeTo: "test.alpha",
+                                          placement: GroupLayoutDrag.placement(at: 16, width: 35),
+                                          profileID: id, visibleIDs: visible))
+        XCTAssertEqual(model.activeProfile?.orderedIDs(in: .hidden), ["test.c", "test.alpha"])
+        XCTAssertTrue(model.placeGroupApp(id: "test.beta", in: .visible, relativeTo: nil, placement: .after,
+                                          profileID: id, visibleIDs: []))
+        XCTAssertTrue(try XCTUnwrap(backend.owners.first { $0.id == "test.beta" }).isAllowed)
     }
 
     @MainActor

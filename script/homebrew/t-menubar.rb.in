@@ -11,7 +11,7 @@ cask "t-menubar" do
     skip "This tap is updated after release assets are verified"
   end
 
-@ARCH@  depends_on macos: :sonoma
+@ARCH@  depends_on macos: :golden_gate
 
   app "T-MenuBar.app"
 

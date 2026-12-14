@@ -142,6 +142,114 @@ final class VisibilityCoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testGroupOrderMigratesAndPersistsPerProfileWithoutChangingVisibility() async throws {
+        let suite = "TMenuBarTests.Order.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HiddenGroupStore(defaults: defaults)
+        let backend = FakeMenuBarBackend()
+        let base = GroupProfile.baseID
+        // This is the exact shape of a saved profile from 0.4.0.
+        defaults.set(Data("""
+        {"profiles":[{"id":"\(base.uuidString)","name":"Старый","selection":{"a":"Alpha","b":"Beta","z":"Zulu"}}],
+         "manualID":"\(base.uuidString)","displayProfiles":{}}
+        """.utf8), forKey: "menuBarGroupProfilesV1")
+        let coordinator = VisibilityCoordinator(backend: backend, store: store)
+        XCTAssertEqual(coordinator.groups.profile(for: base)?.name, "Старый")
+        XCTAssertEqual(coordinator.groups.profile(for: base)?.orderedBundleIDs, ["a", "b", "z"])
+        try await coordinator.hideGroup()
+        backend.refuseEdit = true
+        XCTAssertTrue(try coordinator.placeSelection(id: "z", name: "z", in: .hidden, relativeTo: "a", placement: .before, profileID: base, visibleIDs: []))
+        XCTAssertTrue(try coordinator.placeSelection(id: "z", name: "z", in: .hidden, relativeTo: "b", placement: .after, profileID: base, visibleIDs: []))
+        XCTAssertFalse(try coordinator.placeSelection(id: "z", name: "z", in: .hidden, relativeTo: "unknown", placement: .before, profileID: base, visibleIDs: []))
+        XCTAssertFalse(try coordinator.placeSelection(id: "z", name: "z", in: .hidden, relativeTo: "b", placement: .before, profileID: UUID(), visibleIDs: []))
+        XCTAssertEqual(coordinator.groups.profile(for: base)?.orderedBundleIDs, ["a", "b", "z"])
+        XCTAssertTrue(try coordinator.placeSelection(id: "b", name: "b", in: .hidden, relativeTo: "a", placement: .before, profileID: base, visibleIDs: []))
+        XCTAssertEqual(backend.held, ["a", "b", "z"])
+        XCTAssertTrue(coordinator.isHidden)
+
+        let reloaded = VisibilityCoordinator(backend: FakeMenuBarBackend(), store: store)
+        XCTAssertEqual(reloaded.groups.profile(for: base)?.orderedBundleIDs, ["b", "a", "z"])
+        try reloaded.createProfile(name: "Копия", copyCurrent: true)
+        let copy = reloaded.activeProfileID
+        XCTAssertEqual(reloaded.groups.profile(for: copy)?.orderedBundleIDs, ["b", "a", "z"])
+        try reloaded.select(id: "a", name: "Alpha", included: false)
+        try reloaded.select(id: "a", name: "Alpha", included: true)
+        XCTAssertEqual(reloaded.groups.profile(for: copy)?.orderedBundleIDs, ["b", "z", "a"])
+        XCTAssertEqual(reloaded.groups.profile(for: base)?.orderedBundleIDs, ["b", "a", "z"])
+    }
+
+    func testSavedOrderIgnoresUnknownAndDuplicateEntries() {
+        let profile = GroupProfile(name: "Saved", selection: ["a": "Alpha", "b": "Beta", "c": "Ceta"],
+                                   order: ["missing", "c", "c"])
+        XCTAssertEqual(profile.orderedBundleIDs, ["c", "a", "b"])
+    }
+
+    @MainActor
+    func testAllThreeLanesApplyWithoutChangingOtherVisibility() async throws {
+        try await withCoordinator { coordinator, backend in
+            let profile = coordinator.activeProfileID
+            try coordinator.select(id: "b", name: "Beta", included: true)
+            XCTAssertTrue(try coordinator.placeSelection(id: "a", name: "Alpha", in: .alwaysHidden,
+                relativeTo: nil, placement: .after, profileID: profile, visibleIDs: ["a", "c"]))
+            XCTAssertEqual(backend.held, ["a"])
+            XCTAssertFalse(coordinator.isHidden)
+            XCTAssertEqual(coordinator.hiddenGroupIDs, ["b"])
+
+            try await coordinator.hideGroup()
+            XCTAssertTrue(coordinator.isHidden)
+            XCTAssertEqual(backend.held, ["a", "b"])
+            try coordinator.revealGroup()
+            XCTAssertFalse(coordinator.isHidden)
+            XCTAssertEqual(backend.held, ["a"])
+
+            try coordinator.showAll()
+            XCTAssertNil(backend.held)
+            XCTAssertTrue(coordinator.canResumeAlwaysHidden)
+            try coordinator.applyAlwaysHidden(to: "a")
+            XCTAssertNil(backend.held)
+            try await coordinator.hideGroup()
+            XCTAssertEqual(backend.held, ["a", "b"])
+
+            XCTAssertTrue(try coordinator.placeSelection(id: "a", name: "Alpha", in: .visible,
+                relativeTo: "c", placement: .after, profileID: profile, visibleIDs: ["c"]))
+            XCTAssertEqual(coordinator.groups.profile(for: profile)?.orderedIDs(in: .visible, available: ["a", "c"]), ["c", "a"])
+            XCTAssertEqual(backend.held, ["b"])
+            XCTAssertTrue(coordinator.isHidden)
+        }
+    }
+
+    @MainActor
+    func testAlwaysHiddenSurvivesRelaunchAndFailedChangesDoNotCommit() async throws {
+        let suite = "TMenuBarTests.ThreeLanes.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HiddenGroupStore(defaults: defaults)
+        let backend = FakeMenuBarBackend()
+        let coordinator = VisibilityCoordinator(backend: backend, store: store)
+        let profile = coordinator.activeProfileID
+        try coordinator.showAll()
+        backend.refuseEdit = true
+        XCTAssertThrowsError(try coordinator.placeSelection(id: "a", name: "Alpha", in: .alwaysHidden,
+            relativeTo: nil, placement: .after, profileID: profile, visibleIDs: ["a"]))
+        XCTAssertTrue(coordinator.selection.isEmpty)
+        backend.refuseEdit = false
+        XCTAssertTrue(try coordinator.placeSelection(id: "a", name: "Alpha", in: .alwaysHidden,
+            relativeTo: nil, placement: .after, profileID: profile, visibleIDs: ["a"]))
+        XCTAssertEqual(backend.held, ["a"])
+        XCTAssertFalse(coordinator.canResumeAlwaysHidden)
+
+        try coordinator.showAll()
+        let restarted = VisibilityCoordinator(backend: backend, store: store)
+        try restarted.applyAlwaysHidden()
+        XCTAssertEqual(restarted.alwaysHiddenIDs, ["a"])
+        XCTAssertEqual(backend.held, ["a"])
+        XCTAssertFalse(restarted.isHidden)
+        try restarted.createProfile(name: "Копия", copyCurrent: true)
+        XCTAssertEqual(restarted.alwaysHiddenIDs, ["a"])
+    }
+
+    @MainActor
     func testDisplayBindingChoosesProfileAndRestoresManualSelection() async throws {
         try await withCoordinator { coordinator, _ in
             let builtIn = UUID()
@@ -230,7 +338,10 @@ private final class FakeMenuBarBackend: MenuBarBackend {
 
     func setCollapsedMembership(_ bundleID: String, included: Bool) throws {
         if refuseEdit { throw VisibilityFailure("Switch unavailable") }
-        if included { held?.insert(bundleID) } else { held?.remove(bundleID) }
+        if included {
+            if held == nil { held = [] }
+            held?.insert(bundleID)
+        } else { held?.remove(bundleID) }
     }
 
     func showAll() throws {

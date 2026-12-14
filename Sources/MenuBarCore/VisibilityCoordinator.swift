@@ -49,7 +49,11 @@ public final class VisibilityCoordinator {
     public private(set) var groups: GroupProfiles
     public private(set) var activeProfileID: UUID
     public private(set) var displaySetup: DisplaySetup?
+    private var alwaysHiddenSuspended = false
     public var selection: [String: String] { groups.profile(for: activeProfileID)?.selection ?? [:] }
+    public var alwaysHiddenIDs: Set<String> { groups.profile(for: activeProfileID)?.alwaysHiddenIDs ?? [] }
+    public var hiddenGroupIDs: Set<String> { groups.profile(for: activeProfileID)?.hiddenGroupIDs ?? [] }
+    public var canResumeAlwaysHidden: Bool { alwaysHiddenSuspended && !alwaysHiddenIDs.isEmpty }
 
     public var blockers: [String] { backend.blockers }
 
@@ -63,23 +67,50 @@ public final class VisibilityCoordinator {
 
     public func select(id: String, name: String, included: Bool) throws {
         guard request == nil, (selection[id] != nil) != included else { return }
-        if isHidden {
-            try backend.setCollapsedMembership(id, included: included)
-        }
-        if let index = groups.profiles.firstIndex(where: { $0.id == activeProfileID }) {
-            groups.profiles[index].selection[id] = included ? name : nil
-            store.save(groups)
-        }
+        _ = try placeSelection(id: id, name: name, in: included ? .hidden : .visible,
+                               relativeTo: nil, placement: .after, profileID: activeProfileID, visibleIDs: [])
     }
 
     public func createProfile(name: String, copyCurrent: Bool) throws {
         try requireIdle()
         let validated = try groups.validatedName(name)
-        let newProfile = GroupProfile(name: validated, selection: copyCurrent ? selection : [:])
+        let current = copyCurrent ? groups.profile(for: activeProfileID) : nil
+        let newProfile = current?.duplicate(named: validated) ?? GroupProfile(name: validated)
         var updated = groups
         updated.profiles.append(newProfile)
         updated.manualID = newProfile.id
         try apply(updated, activeID: newProfile.id)
+    }
+
+    @discardableResult
+    public func placeSelection(
+        id: String, name: String, in lane: GroupProfile.Lane, relativeTo destination: String?,
+        placement: GroupProfile.Placement, profileID: UUID, visibleIDs: [String]
+    ) throws -> Bool {
+        guard request == nil, profileID == activeProfileID,
+              let index = groups.profiles.firstIndex(where: { $0.id == profileID }) else { return false }
+        let current = groups.profiles[index]
+        var next = current
+        guard next.place(id: id, name: name, in: lane, relativeTo: destination,
+                         placement: placement, visibleIDs: visibleIDs), next != current else { return false }
+        let wasPaused = canResumeAlwaysHidden
+        func concealed(_ lane: GroupProfile.Lane, alwaysPaused: Bool) -> Bool {
+            switch lane {
+            case .visible: return false
+            case .hidden: return isHidden
+            case .alwaysHidden: return !alwaysPaused
+            }
+        }
+        let before = concealed(current.lane(for: id), alwaysPaused: wasPaused)
+        let after = concealed(lane, alwaysPaused: wasPaused)
+        if before != after || (current.lane(for: id) != lane && lane == .alwaysHidden && after) {
+            try backend.setCollapsedMembership(id, included: after)
+        }
+        groups.profiles[index] = next
+        alwaysHiddenSuspended = wasPaused && !next.alwaysHiddenIDs.isEmpty
+        if next.hiddenGroupIDs.isEmpty { isHidden = false }
+        store.save(groups)
+        return true
     }
 
     public func renameProfile(id: UUID, name: String) throws {
@@ -137,8 +168,11 @@ public final class VisibilityCoordinator {
         guard updated.isValid, let next = updated.profile(for: activeID) else {
             throw VisibilityFailure("Профиль недоступен.")
         }
-        if activeID != activeProfileID, isHidden {
-            isHidden = try backend.switchCollapsedGroup(to: Set(next.selection.keys))
+        if activeID != activeProfileID, isHidden || !next.alwaysHiddenIDs.isEmpty || !alwaysHiddenIDs.isEmpty {
+            let hidden = isHidden
+            let managed = try backend.switchCollapsedGroup(to: hidden ? Set(next.selection.keys) : next.alwaysHiddenIDs)
+            isHidden = hidden && managed && !next.hiddenGroupIDs.isEmpty
+            alwaysHiddenSuspended = false
         }
         let shouldSave = updated != groups
         groups = updated
@@ -161,19 +195,47 @@ public final class VisibilityCoordinator {
             if request == requestID { request = nil }
         }
         do {
-            try await backend.hide(Set(selection.keys))
+            if alwaysHiddenIDs.isEmpty {
+                try await backend.hide(Set(selection.keys))
+            } else {
+                guard try backend.switchCollapsedGroup(to: Set(selection.keys)) else {
+                    throw VisibilityFailure("В этом профиле нет значков, которые можно скрыть.")
+                }
+            }
         } catch {
             guard request == requestID else { throw CancellationError() }
             throw error
         }
         guard request == requestID else { throw CancellationError() }
-        isHidden = true
+        alwaysHiddenSuspended = false
+        isHidden = !hiddenGroupIDs.isEmpty
+    }
+
+    public func revealGroup() throws {
+        request = nil
+        if alwaysHiddenIDs.isEmpty {
+            try backend.showAll()
+        } else {
+            _ = try backend.switchCollapsedGroup(to: alwaysHiddenIDs)
+        }
+        isHidden = false
+    }
+
+    public func applyAlwaysHidden() throws {
+        guard request == nil, !alwaysHiddenSuspended, !alwaysHiddenIDs.isEmpty else { return }
+        _ = try backend.switchCollapsedGroup(to: isHidden ? Set(selection.keys) : alwaysHiddenIDs)
+    }
+
+    public func applyAlwaysHidden(to id: String) throws {
+        guard request == nil, !alwaysHiddenSuspended, alwaysHiddenIDs.contains(id) else { return }
+        try backend.setCollapsedMembership(id, included: true)
     }
 
     public func showAll() throws {
         request = nil
         try backend.showAll()
         isHidden = false
+        alwaysHiddenSuspended = true
     }
 }
 
