@@ -1,0 +1,24 @@
+cask "t-menubar" do
+  version "@VERSION@,@BUILD@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/@REPOSITORY@/releases/download/v#{version.csv.first}-build.#{version.csv.second}/T-MenuBar-#{version.csv.first}-build.#{version.csv.second}.dmg"
+  name "T-MenuBar"
+  desc "Manage the visibility of macOS menu bar icons"
+  homepage "https://github.com/@REPOSITORY@"
+
+  livecheck do
+    skip "This tap is updated after release assets are verified"
+  end
+
+@ARCH@  depends_on macos: :sonoma
+
+  app "T-MenuBar.app"
+
+  uninstall quit: "local.tumowuh.TMenuBar"
+
+  caveats <<~EOS
+    @SIGNING_NOTICE@
+    Keep a backup before replacing a manually installed T-MenuBar.app.
+  EOS
+end
